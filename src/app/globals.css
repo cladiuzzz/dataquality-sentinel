@@ -1,0 +1,72 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-aether-bg: #0B1326;
+  --color-aether-surface: #131B2E;
+  --color-aether-elevated: #171F33;
+  --color-aether-border: #424754;
+  --color-aether-blue: #4D8EFF;
+  --color-aether-emerald: #4EDEA3;
+  --color-aether-amber: #F59E0B;
+  --color-aether-rose: #F43F5E;
+  --font-display: var(--font-space-grotesk), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --bg-canvas: #0B1326;
+  --bg-surface: #131B2E;
+  --bg-elevated: #171F33;
+  --border-subtle: #424754;
+  --accent-primary: #4D8EFF;
+  --accent-secondary: #4EDEA3;
+}
+
+html,
+body {
+  max-width: 100vw;
+  overflow-x: hidden;
+  background-color: #0B1326;
+  color: #E6ECF8;
+}
+
+.font-display {
+  font-family: var(--font-space-grotesk), ui-sans-serif, system-ui, sans-serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle Aether ambient background grid & glow */
+.aether-backdrop {
+  background-image:
+    radial-gradient(ellipse 75% 45% at 50% -10%, rgba(77, 142, 255, 0.14), transparent 68%),
+    radial-gradient(ellipse 45% 30% at 92% 6%, rgba(78, 222, 163, 0.08), transparent 60%);
+}
+
+/* Custom slim dark scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(66, 71, 84, 0.75) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: rgba(66, 71, 84, 0.75);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(77, 142, 255, 0.65);
+}
