@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme inline {
   --color-aether-bg: #0B1326;
   --color-aether-surface: #131B2E;
@@ -15,11 +17,25 @@
 }
 
 :root {
+  color-scheme: light;
+  --bg-canvas: #F8FAFC;
+  --bg-surface: #FFFFFF;
+  --bg-elevated: #F1F5F9;
+  --border-subtle: #E2E8F0;
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --accent-primary: #2563EB;
+  --accent-secondary: #059669;
+}
+
+.dark {
   color-scheme: dark;
   --bg-canvas: #0B1326;
   --bg-surface: #131B2E;
   --bg-elevated: #171F33;
   --border-subtle: #424754;
+  --text-primary: #E6ECF8;
+  --text-secondary: #94A3B8;
   --accent-primary: #4D8EFF;
   --accent-secondary: #4EDEA3;
 }
@@ -28,8 +44,8 @@ html,
 body {
   max-width: 100vw;
   overflow-x: hidden;
-  background-color: #0B1326;
-  color: #E6ECF8;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
 }
 
 .font-display {
@@ -40,16 +56,26 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Subtle Aether ambient background grid & glow */
+/* Ambient backdrop tuned for Light Mode (default) and Dark Mode (Aether Systems) */
 .aether-backdrop {
+  background-image:
+    radial-gradient(ellipse 75% 42% at 50% -10%, rgba(37, 99, 235, 0.08), transparent 68%),
+    radial-gradient(ellipse 45% 28% at 92% 4%, rgba(5, 150, 105, 0.06), transparent 60%);
+}
+
+.dark .aether-backdrop {
   background-image:
     radial-gradient(ellipse 75% 45% at 50% -10%, rgba(77, 142, 255, 0.14), transparent 68%),
     radial-gradient(ellipse 45% 30% at 92% 6%, rgba(78, 222, 163, 0.08), transparent 60%);
 }
 
-/* Custom slim dark scrollbars */
+/* Custom slim scrollbars */
 * {
   scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.55) transparent;
+}
+
+.dark * {
   scrollbar-color: rgba(66, 71, 84, 0.75) transparent;
 }
 
@@ -63,10 +89,18 @@ body {
 }
 
 *::-webkit-scrollbar-thumb {
-  background-color: rgba(66, 71, 84, 0.75);
+  background-color: rgba(148, 163, 184, 0.55);
   border-radius: 9999px;
 }
 
+.dark *::-webkit-scrollbar-thumb {
+  background-color: rgba(66, 71, 84, 0.75);
+}
+
 *::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(37, 99, 235, 0.65);
+}
+
+.dark *::-webkit-scrollbar-thumb:hover {
   background-color: rgba(77, 142, 255, 0.65);
 }
