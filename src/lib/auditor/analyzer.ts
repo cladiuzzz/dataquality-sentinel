@@ -2,10 +2,13 @@ import { inferDateColumnPreference, parseStrictDate } from "./dateUtils";
 import {
   AnomalyCategory,
   AnomalyRecord,
+  ArithmeticTriad,
   AuditResult,
   CellValue,
   ColumnProfile,
+  CrossColumnCheckSummary,
   DataRow,
+  DateOrderPair,
   HealthStatus,
   InferredColumnType,
   NumericStats,
@@ -34,9 +37,19 @@ export const NULL_PLACEHOLDERS = new Set([
   "s/d",
 ]);
 
-const ID_HEADER_HINT = /(^id$|_id$|^id_|codigo|código|folio|sku|clave|oc_id|order_id|invoice|factura)/i;
-const DATE_HEADER_HINT = /(fecha|date|fec_|_at$|timestamp|entrega|emision|emisión|vencimiento)/i;
-const NON_NEGATIVE_HINT = /(costo|cost|precio|price|monto|amount|total|cantidad|qty|quantity|importe|venta|stock|unidades)/i;
+const ID_HEADER_HINT =
+  /(^id$|_id$|^id_|codigo|código|folio|sku|clave|oc_id|order_id|invoice|factura)/i;
+const DATE_HEADER_HINT =
+  /(fecha|date|fec_|_at$|timestamp|entrega|emision|emisión|vencimiento)/i;
+const NON_NEGATIVE_HINT =
+  /(costo|cost|precio|price|monto|amount|total|cantidad|qty|quantity|importe|venta|stock|unidades|plazo|calificacion|sla)/i;
+
+const START_DATE_HINT = /(orden|order|inicio|start|emision|emisión|pedido|creacion|creación|alta)/i;
+const END_DATE_HINT = /(entrega|delivery|fin|end|cierre|vencimiento|due|pago|recepcion|recepción)/i;
+
+const QTY_HINT = /(cantidad|qty|quantity|unidades|units|piezas)/i;
+const UNIT_COST_HINT = /(costo_unit|precio_unit|unit_cost|unit_price|precio_u|costo_u|tarifa)/i;
+const TOTAL_HINT = /(monto_total|importe_total|precio_total|costo_total|^total$|_total$|subtotal|monto|importe)/i;
 
 const MAX_STORED_ANOMALIES = 6000;
 const MAX_SAMPLE_ISSUES_PER_COLUMN = 15;
@@ -70,7 +83,7 @@ export interface NumericParseInfo {
 
 /**
  * Extracts numeric values from both pure numbers and dirty strings
- * such as "$1,250.00", "450 USD", "USD 890.50", "12 uds", "5 piezas".
+ * such as "$1,250.00", "450 USD", "USD 890.50", "12 uds", "96.5%".
  */
 export function parseNumericCandidate(val: CellValue): NumericParseInfo {
   if (typeof val === "number" && Number.isFinite(val)) {
@@ -83,7 +96,6 @@ export function parseNumericCandidate(val: CellValue): NumericParseInfo {
   const trimmed = val.trim();
   if (!trimmed) return { isNumeric: false, value: NaN, hasEmbeddedText: false };
 
-  // Pure standard number
   if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
     const n = Number(trimmed);
     if (Number.isFinite(n)) {
@@ -95,7 +107,6 @@ export function parseNumericCandidate(val: CellValue): NumericParseInfo {
     }
   }
 
-  // Avoid mistaking dates (e.g., 2026-02-15 or 12/04/2026) or IDs (OC-2026-0001) for numbers
   if (/\d{1,4}[/-]\d{1,2}[/-]\d{1,4}/.test(trimmed)) {
     return { isNumeric: false, value: NaN, hasEmbeddedText: false };
   }
@@ -103,7 +114,6 @@ export function parseNumericCandidate(val: CellValue): NumericParseInfo {
     return { isNumeric: false, value: NaN, hasEmbeddedText: false };
   }
 
-  // Currency / unit / thousands-formatted numeric text
   const numericTokenMatch = trimmed.match(
     /^(?:[A-Za-z$€£¥₡S/.\s]{0,12})(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?|-?\d+(?:\.\d+)?)(?:[\s%A-Za-z.$€£¥/]{0,16})$/
   );
@@ -170,9 +180,7 @@ function chooseCanonicalVariant(variants: Map<string, number>): string {
   entries.sort((a, b) => {
     const [valA, countA] = a;
     const [valB, countB] = b;
-    // Prefer higher frequency first (with strong weight)
     if (countB !== countA) return countB - countA;
-    // Tie-breaker: prefer accented/proper casing over ALL CAPS or all lowercase
     const scoreStr = (s: string): number => {
       let score = 0;
       if (/[áéíóúüñÁÉÍÓÚÜÑ]/.test(s)) score += 3;
@@ -193,7 +201,8 @@ function round1(val: number): number {
 }
 
 /**
- * Runs a full analytical data quality audit in browser memory.
+ * Runs a full analytical data quality audit in browser memory, including
+ * cross-column temporal and arithmetic consistency checks.
  */
 export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
   const startMs = performance.now();
@@ -217,6 +226,7 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
     invalid_date: 0,
     outlier: 0,
     format: 0,
+    cross_column: 0,
   };
 
   const dirtyRowSet = new Set<number>();
@@ -293,6 +303,8 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
 
   // 2. Column-by-column profiling and anomaly detection
   const columnProfiles: ColumnProfile[] = [];
+  const profileByName = new Map<string, ColumnProfile>();
+  const datePreferMdyByCol = new Map<string, boolean>();
   let duplicateIdRows = 0;
   let totalDateCells = 0;
   let totalDateAnomalies = 0;
@@ -302,6 +314,7 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
 
   for (const colName of headers) {
     let nullCount = 0;
+    let maxStringLength = 0;
     const nonNullValues: Array<{ rowIndex: number; val: CellValue; str: string }> = [];
     const exactUnique = new Set<string>();
 
@@ -311,6 +324,7 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
         nullCount++;
       } else {
         const str = String(val);
+        if (str.length > maxStringLength) maxStringLength = str.length;
         nonNullValues.push({ rowIndex: i + 1, val, str });
         exactUnique.add(str);
       }
@@ -319,7 +333,6 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
     const nonNullCount = nonNullValues.length;
     totalNonNullCells += nonNullCount;
 
-    // Infer column type
     const sampleStrings = nonNullValues.map((item) => item.str);
     const datePref = inferDateColumnPreference(sampleStrings);
 
@@ -345,13 +358,23 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
       !datePref.looksLikeDateColumn
     ) {
       inferredType = "id";
-    } else if (datePref.looksLikeDateColumn || (DATE_HEADER_HINT.test(colName) && numericRatio < 0.5)) {
+    } else if (
+      datePref.looksLikeDateColumn ||
+      (DATE_HEADER_HINT.test(colName) && numericRatio < 0.5)
+    ) {
       inferredType = "date";
     } else if (numericRatio >= 0.72) {
       inferredType = "number";
-    } else if (nonNullCount > 0 && booleanMatchCount / nonNullCount >= 0.92 && exactUnique.size <= 4) {
+    } else if (
+      nonNullCount > 0 &&
+      booleanMatchCount / nonNullCount >= 0.92 &&
+      exactUnique.size <= 4
+    ) {
       inferredType = "boolean";
-    } else if (nonNullCount > 0 && exactUnique.size <= Math.min(45, Math.max(8, nonNullCount * 0.2))) {
+    } else if (
+      nonNullCount > 0 &&
+      exactUnique.size <= Math.min(45, Math.max(8, nonNullCount * 0.25))
+    ) {
       inferredType = "category";
     } else {
       inferredType = "text";
@@ -370,7 +393,9 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
       outlierCount: 0,
       invalidDateCount: 0,
       formatIssueCount: 0,
+      crossColumnIssueCount: 0,
       totalAnomalies: 0,
+      maxStringLength,
       sampleIssues: [],
     };
 
@@ -422,7 +447,6 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
         const prevRow = seenIds.get(trimmed);
         if (prevRow !== undefined) {
           profile.duplicateCount++;
-          // Avoid double-counting exact duplicate rows in global duplicateIdRows
           if (!exactDuplicateRowIndices.has(item.rowIndex)) {
             duplicateIdRows++;
             pushAnomaly(
@@ -435,20 +459,17 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
               `ID duplicado (ya existe en fila #${prevRow})`,
               "Consolidar o eliminar registro con clave repetida"
             );
-          } else {
-            // Still surface on the ID column's sampleIssues for visibility
-            if (profile.sampleIssues.length < MAX_SAMPLE_ISSUES_PER_COLUMN) {
-              profile.sampleIssues.push({
-                id: `id-dup-${item.rowIndex}-${colName}`,
-                rowIndex: item.rowIndex,
-                column: colName,
-                rawValue: trimmed,
-                category: "duplicate",
-                severity: "critical",
-                message: `ID repetido por fila duplicada exacta (fila #${prevRow})`,
-                suggestion: "Eliminar duplicado",
-              });
-            }
+          } else if (profile.sampleIssues.length < MAX_SAMPLE_ISSUES_PER_COLUMN) {
+            profile.sampleIssues.push({
+              id: `id-dup-${item.rowIndex}-${colName}`,
+              rowIndex: item.rowIndex,
+              column: colName,
+              rawValue: trimmed,
+              category: "duplicate",
+              severity: "critical",
+              message: `ID repetido por fila duplicada exacta (fila #${prevRow})`,
+              suggestion: "Eliminar duplicado",
+            });
           }
         } else {
           seenIds.set(trimmed, item.rowIndex);
@@ -457,6 +478,7 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
     } else if (inferredType === "date") {
       totalDateCells += nonNullCount;
       profile.dominantDateFormat = datePref.dominantFormat;
+      datePreferMdyByCol.set(colName, datePref.preferMDY);
       const validFormatsSeen = new Set<string>();
 
       const parsedItems = nonNullValues.map((item) => {
@@ -481,7 +503,10 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
             res.reason ?? `Fecha inválida ("${item.str}")`,
             "Revisar y corregir fecha en origen"
           );
-        } else if (res.format !== "ISO" && (hasMixedFormats || res.format !== datePref.dominantFormat)) {
+        } else if (
+          res.format !== "ISO" &&
+          (hasMixedFormats || res.format !== datePref.dominantFormat)
+        ) {
           profile.invalidDateCount++;
           totalDateAnomalies++;
           pushAnomaly(
@@ -511,6 +536,7 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
     } else if (inferredType === "number") {
       totalNumericCells += nonNullCount;
       const numericEntries: Array<{ rowIndex: number; raw: string; value: number }> = [];
+      let allIntegers = true;
 
       for (const item of nonNullValues) {
         const parsed = parseNumericCandidate(item.val);
@@ -527,6 +553,7 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
             "Corregir valor o convertir a número"
           );
         } else {
+          if (!Number.isInteger(parsed.value)) allIntegers = false;
           numericEntries.push({
             rowIndex: item.rowIndex,
             raw: item.str,
@@ -548,6 +575,7 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
         }
       }
 
+      profile.isIntegerOnly = numericEntries.length > 0 && allIntegers;
       const stats = computeNumericStats(numericEntries.map((e) => e.value));
       profile.numericStats = stats;
 
@@ -584,7 +612,6 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
         }
       }
     } else if (inferredType === "category") {
-      // Group variants by normalized accent-free lowercase key
       const groups = new Map<string, Map<string, number>>();
       for (const item of nonNullValues) {
         const key = normalizeTextKey(item.str);
@@ -631,7 +658,6 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
         }
       }
     } else {
-      // General text / boolean: detect whitespace issues
       for (const item of nonNullValues) {
         if (hasWhitespaceIssue(item.str)) {
           profile.formatIssueCount++;
@@ -650,9 +676,147 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
     }
 
     columnProfiles.push(profile);
+    profileByName.set(colName, profile);
   }
 
-  // 3. Compute composite Health Score (0-100%)
+  // 3. Cross-column validations (Temporal order & Arithmetic consistency)
+  const crossColumnChecks: CrossColumnCheckSummary[] = [];
+  const detectedDatePairs: DateOrderPair[] = [];
+  let crossEvaluatedTotal = 0;
+  let crossFailedTotal = 0;
+
+  // 3a. Temporal consistency: start date <= end date
+  const dateCols = columnProfiles.filter((c) => c.inferredType === "date");
+  if (dateCols.length >= 2) {
+    const startCol = dateCols.find((c) => START_DATE_HINT.test(c.name));
+    const endCol = dateCols.find(
+      (c) => END_DATE_HINT.test(c.name) && c.name !== startCol?.name
+    );
+
+    if (startCol && endCol) {
+      detectedDatePairs.push({ startColumn: startCol.name, endColumn: endCol.name });
+      const startPreferMDY = datePreferMdyByCol.get(startCol.name) ?? false;
+      const endPreferMDY = datePreferMdyByCol.get(endCol.name) ?? false;
+      let evaluated = 0;
+      let failed = 0;
+
+      for (let i = 0; i < totalRows; i++) {
+        const sRaw = rows[i][startCol.name];
+        const eRaw = rows[i][endCol.name];
+        if (isNullOrPlaceholder(sRaw) || isNullOrPlaceholder(eRaw)) continue;
+
+        const sParsed = parseStrictDate(String(sRaw), startPreferMDY);
+        const eParsed = parseStrictDate(String(eRaw), endPreferMDY);
+        if (!sParsed.valid || !eParsed.valid || !sParsed.iso || !eParsed.iso) continue;
+
+        evaluated++;
+        if (eParsed.iso < sParsed.iso) {
+          failed++;
+          endCol.crossColumnIssueCount++;
+          pushAnomaly(
+            endCol,
+            i + 1,
+            endCol.name,
+            `${String(eRaw)} (< ${String(sRaw)})`,
+            "cross_column",
+            "critical",
+            `Inconsistencia cronológica: ${endCol.name} (${eParsed.iso}) es anterior a ${startCol.name} (${sParsed.iso})`,
+            `Verificar fechas entre ${startCol.name} y ${endCol.name}`
+          );
+        }
+      }
+
+      crossEvaluatedTotal += evaluated;
+      crossFailedTotal += failed;
+      crossColumnChecks.push({
+        id: `date-order-${startCol.name}-${endCol.name}`,
+        type: "date_order",
+        label: `${endCol.name} ≥ ${startCol.name}`,
+        description: `Verifica que la fecha de entrega/fin no ocurra antes de la fecha de orden/inicio.`,
+        columns: [startCol.name, endCol.name],
+        evaluatedRows: evaluated,
+        failedRows: failed,
+      });
+    }
+  }
+
+  // 3b. Arithmetic consistency: Quantity * Unit Cost ≈ Total Amount
+  let detectedArithmeticTriad: ArithmeticTriad | null = null;
+  const numericCols = columnProfiles.filter((c) => c.inferredType === "number");
+  if (numericCols.length >= 3) {
+    const qtyCol = numericCols.find((c) => QTY_HINT.test(c.name));
+    const unitCol = numericCols.find(
+      (c) => UNIT_COST_HINT.test(c.name) && c.name !== qtyCol?.name
+    );
+    const totalCol = numericCols.find(
+      (c) =>
+        TOTAL_HINT.test(c.name) &&
+        c.name !== qtyCol?.name &&
+        c.name !== unitCol?.name
+    );
+
+    if (qtyCol && unitCol && totalCol) {
+      detectedArithmeticTriad = {
+        qtyColumn: qtyCol.name,
+        unitCostColumn: unitCol.name,
+        totalColumn: totalCol.name,
+      };
+      let evaluated = 0;
+      let failed = 0;
+
+      for (let i = 0; i < totalRows; i++) {
+        const qRaw = rows[i][qtyCol.name];
+        const uRaw = rows[i][unitCol.name];
+        const tRaw = rows[i][totalCol.name];
+        if (
+          isNullOrPlaceholder(qRaw) ||
+          isNullOrPlaceholder(uRaw) ||
+          isNullOrPlaceholder(tRaw)
+        ) {
+          continue;
+        }
+
+        const q = parseNumericCandidate(qRaw);
+        const u = parseNumericCandidate(uRaw);
+        const t = parseNumericCandidate(tRaw);
+        if (!q.isNumeric || !u.isNumeric || !t.isNumeric) continue;
+        if (q.value <= 0 || u.value <= 0) continue;
+
+        evaluated++;
+        const expected = Math.round(q.value * u.value * 100) / 100;
+        const tolerance = Math.max(0.05, Math.abs(expected) * 0.01);
+
+        if (Math.abs(t.value - expected) > tolerance) {
+          failed++;
+          totalCol.crossColumnIssueCount++;
+          pushAnomaly(
+            totalCol,
+            i + 1,
+            totalCol.name,
+            String(tRaw),
+            "cross_column",
+            "critical",
+            `Descuadre aritmético: ${totalCol.name} (${t.value.toLocaleString("en-US")}) ≠ ${qtyCol.name} × ${unitCol.name} (${expected.toLocaleString("en-US")})`,
+            `Recalcular a ${expected.toFixed(2)}`
+          );
+        }
+      }
+
+      crossEvaluatedTotal += evaluated;
+      crossFailedTotal += failed;
+      crossColumnChecks.push({
+        id: `arith-${qtyCol.name}-${unitCol.name}-${totalCol.name}`,
+        type: "arithmetic_total",
+        label: `${totalCol.name} ≈ ${qtyCol.name} × ${unitCol.name}`,
+        description: `Valida coherencia aritmética con tolerancia del 1% para evitar descuadres en Power BI.`,
+        columns: [qtyCol.name, unitCol.name, totalCol.name],
+        evaluatedRows: evaluated,
+        failedRows: failed,
+      });
+    }
+  }
+
+  // 4. Compute composite Health Score (0-100%)
   const nullRatePct = totalCells > 0 ? (anomaliesByCategory.null / totalCells) * 100 : 0;
   const dupTotal = exactDuplicateRowIndices.size + duplicateIdRows;
   const dupRatePct = totalRows > 0 ? (dupTotal / totalRows) * 100 : 0;
@@ -662,19 +826,23 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
     totalNumericCells > 0 ? (totalOutlierAnomalies / totalNumericCells) * 100 : 0;
   const formatRatePct =
     totalNonNullCells > 0 ? (anomaliesByCategory.format / totalNonNullCells) * 100 : 0;
+  const crossRatePct =
+    crossEvaluatedTotal > 0 ? (crossFailedTotal / crossEvaluatedTotal) * 100 : 0;
 
   const completenessScore = round1(clamp(100 - nullRatePct * 4.8, 0, 100));
   const uniquenessScore = round1(clamp(100 - dupRatePct * 9.5, 0, 100));
   const dateValidityScore = round1(clamp(100 - dateIssueRatePct * 5.2, 0, 100));
   const numericIntegrityScore = round1(clamp(100 - outlierRatePct * 7.5, 0, 100));
   const formatConsistencyScore = round1(clamp(100 - formatRatePct * 6.5, 0, 100));
+  const crossColumnScore = round1(clamp(100 - crossRatePct * 8.5, 0, 100));
 
   const healthScore = round1(
-    completenessScore * 0.25 +
-      uniquenessScore * 0.2 +
-      dateValidityScore * 0.2 +
-      numericIntegrityScore * 0.15 +
-      formatConsistencyScore * 0.2
+    completenessScore * 0.22 +
+      uniquenessScore * 0.18 +
+      dateValidityScore * 0.18 +
+      numericIntegrityScore * 0.14 +
+      formatConsistencyScore * 0.18 +
+      crossColumnScore * 0.1
   );
 
   const healthStatus: HealthStatus =
@@ -701,6 +869,7 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
       dateValidity: dateValidityScore,
       numericIntegrity: numericIntegrityScore,
       formatConsistency: formatConsistencyScore,
+      crossColumnIntegrity: crossColumnScore,
     },
     totalRows,
     totalColumns,
@@ -713,6 +882,9 @@ export function auditDataset(headers: string[], rows: DataRow[]): AuditResult {
     cleanRowsPercentage,
     exactDuplicateRows: exactDuplicateRowIndices.size,
     duplicateIdRows,
+    crossColumnChecks,
+    detectedArithmeticTriad,
+    detectedDatePairs,
     columns: columnProfiles,
     anomalies,
     anomaliesTruncated,

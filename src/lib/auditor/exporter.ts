@@ -5,8 +5,10 @@ import {
   COLUMN_TYPE_LABELS,
   CleaningOutput,
   CleaningRules,
+  ColumnProfile,
   DataRow,
   DatasetMetadata,
+  SqlDialect,
 } from "./types";
 
 function escapeHtml(str: string): string {
@@ -49,6 +51,163 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
 }
 
 /**
+ * Generates an RFC-4180 compliant CSV string with UTF-8 BOM so Excel and Power BI
+ * preserve accented characters seamlessly.
+ */
+export function generateCleanCsvString(headers: string[], rows: DataRow[]): string {
+  const escapeCell = (val: unknown): string => {
+    if (val === null || val === undefined) return "";
+    const str = String(val);
+    if (/[",\r\n]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  };
+
+  const lines: string[] = [headers.map(escapeCell).join(",")];
+  for (const row of rows) {
+    lines.push(headers.map((h) => escapeCell(row[h])).join(","));
+  }
+  return `\uFEFF${lines.join("\r\n")}`;
+}
+
+export function exportCleanCsv(params: {
+  headers: string[];
+  rows: DataRow[];
+  metadata: DatasetMetadata;
+}): void {
+  const csv = generateCleanCsvString(params.headers, params.rows);
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const base = getBaseFileName(params.metadata.fileName);
+  triggerBlobDownload(blob, `${base}_${params.metadata.sheetName}_Limpio.csv`);
+}
+
+function sanitizeSqlIdentifier(raw: string): string {
+  const normalized = raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-zA-Z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .toLowerCase();
+  const safe = normalized || "col";
+  return /^\d/.test(safe) ? `c_${safe}` : safe;
+}
+
+function quoteSqlIdentifier(ident: string, dialect: SqlDialect): string {
+  if (dialect === "sqlserver") return `[${ident}]`;
+  if (dialect === "mysql") return `\`${ident}\``;
+  return `"${ident}"`;
+}
+
+function inferSqlColumnType(col: ColumnProfile, dialect: SqlDialect): string {
+  const paddedLen = Math.min(
+    1000,
+    Math.max(32, Math.ceil((col.maxStringLength * 1.4) / 16) * 16)
+  );
+
+  if (col.inferredType === "date") {
+    return "DATE";
+  }
+  if (col.inferredType === "boolean") {
+    return dialect === "sqlserver" ? "BIT" : "BOOLEAN";
+  }
+  if (col.inferredType === "number") {
+    if (col.isIntegerOnly) {
+      const maxAbs = col.numericStats
+        ? Math.max(Math.abs(col.numericStats.min), Math.abs(col.numericStats.max))
+        : 0;
+      return maxAbs > 2_000_000_000 ? "BIGINT" : "INTEGER";
+    }
+    return "DECIMAL(18, 2)";
+  }
+  if (col.inferredType === "id") {
+    return dialect === "sqlserver"
+      ? `NVARCHAR(${Math.min(128, paddedLen)})`
+      : `VARCHAR(${Math.min(128, paddedLen)})`;
+  }
+  if (col.maxStringLength > 255) {
+    return dialect === "sqlserver" ? "NVARCHAR(MAX)" : "TEXT";
+  }
+  return dialect === "sqlserver" ? `NVARCHAR(${paddedLen})` : `VARCHAR(${paddedLen})`;
+}
+
+/**
+ * Generates a production-ready SQL CREATE TABLE script inferred from the audited
+ * column profiles (types, lengths, NOT NULL constraints, and primary key suggestion).
+ */
+export function generateSqlCreateTable(params: {
+  audit: AuditResult;
+  tableName: string;
+  dialect: SqlDialect;
+  sourceFileName: string;
+}): string {
+  const { audit, tableName, dialect, sourceFileName } = params;
+  const cleanTable = sanitizeSqlIdentifier(tableName || "staging_datos_limpios");
+  const quotedTable = quoteSqlIdentifier(cleanTable, dialect);
+
+  const primaryKeyCol = audit.columns.find(
+    (c) => c.inferredType === "id" && c.nullCount === 0 && c.duplicateCount === 0
+  );
+
+  const colDefs = audit.columns.map((col) => {
+    const ident = quoteSqlIdentifier(sanitizeSqlIdentifier(col.name), dialect);
+    const sqlType = inferSqlColumnType(col, dialect);
+    const nullability = col.nullCount === 0 ? "NOT NULL" : "NULL";
+    const comment =
+      col.inferredType === "id" && primaryKeyCol?.name === col.name
+        ? " -- Clave primaria sugerida"
+        : "";
+    return `  ${ident} ${sqlType} ${nullability}${comment}`;
+  });
+
+  if (primaryKeyCol) {
+    const pkIdent = quoteSqlIdentifier(sanitizeSqlIdentifier(primaryKeyCol.name), dialect);
+    const pkName = quoteSqlIdentifier(`pk_${cleanTable}`, dialect);
+    colDefs.push(`  CONSTRAINT ${pkName} PRIMARY KEY (${pkIdent})`);
+  }
+
+  const dialectTitle =
+    dialect === "postgresql"
+      ? "PostgreSQL"
+      : dialect === "sqlserver"
+        ? "SQL Server (T-SQL)"
+        : "MySQL 8+";
+
+  const lines = [
+    `-- =============================================================================`,
+    `-- DataQuality Sentinel — DDL inferido automáticamente (${dialectTitle})`,
+    `-- Origen: ${sourceFileName}`,
+    `-- Filas auditadas: ${audit.totalRows.toLocaleString("es-ES")} | Score de Salud: ${audit.healthScore.toFixed(1)}% (${audit.healthStatus})`,
+    `-- =============================================================================`,
+    ``,
+    dialect === "sqlserver"
+      ? `CREATE TABLE ${quotedTable} (`
+      : `CREATE TABLE IF NOT EXISTS ${quotedTable} (`,
+    colDefs.join(",\n"),
+    `);`,
+  ];
+
+  return lines.join("\n");
+}
+
+export function exportSqlCreateTable(params: {
+  audit: AuditResult;
+  tableName: string;
+  dialect: SqlDialect;
+  metadata: DatasetMetadata;
+}): void {
+  const sql = generateSqlCreateTable({
+    audit: params.audit,
+    tableName: params.tableName,
+    dialect: params.dialect,
+    sourceFileName: params.metadata.fileName,
+  });
+  const blob = new Blob([sql], { type: "application/sql;charset=utf-8;" });
+  const safeTable = sanitizeSqlIdentifier(params.tableName || "staging_datos");
+  triggerBlobDownload(blob, `${safeTable}_${params.dialect}.sql`);
+}
+
+/**
  * Generates and downloads a multi-sheet .xlsx workbook via SheetJS:
  *  - Datos_Limpios
  *  - Filas_Con_Errores
@@ -79,7 +238,6 @@ export function exportCleanExcelWorkbook(params: {
   XLSX.utils.book_append_sheet(workbook, wsClean, "Datos_Limpios");
 
   // 2. Sheet: Filas_Con_Errores
-  // Prioritize unresolved anomalies after cleaning; if all resolved, include baseline audit trace
   const anomaliesSource =
     activeAudit.anomalies.length > 0 ? activeAudit.anomalies : baselineAudit.anomalies;
   const rowsSource =
@@ -186,6 +344,11 @@ export function exportCleanExcelWorkbook(params: {
       rules.replaceNulls ? "Activada" : "Desactivada",
       `${cleaningOutput.replacedNullCells} celdas imputadas`,
     ],
+    [
+      "Recalcular totales aritméticos (Cantidad × Costo)",
+      rules.recalculateTotals ? "Activada" : "Desactivada",
+      `${cleaningOutput.recalculatedTotalCells} totales recalculados`,
+    ],
     [],
     ["DISTRIBUCIÓN DE ANOMALÍAS (POST-LIMPIEZA)", "Cantidad"],
     ["Duplicados", activeAudit.anomaliesByCategory.duplicate],
@@ -193,6 +356,7 @@ export function exportCleanExcelWorkbook(params: {
     ["Fechas Inválidas / Mixtas", activeAudit.anomaliesByCategory.invalid_date],
     ["Outliers Estadísticos", activeAudit.anomaliesByCategory.outlier],
     ["Formato y Texto", activeAudit.anomaliesByCategory.format],
+    ["Reglas Cruzadas", activeAudit.anomaliesByCategory.cross_column],
     [],
     [
       "DIAGNÓSTICO POR COLUMNA",
@@ -204,6 +368,7 @@ export function exportCleanExcelWorkbook(params: {
       "Outliers",
       "Fechas Inv.",
       "Formato",
+      "Reglas Cruzadas",
       "Total Anomalías",
     ],
     ...activeAudit.columns.map((col) => [
@@ -216,13 +381,14 @@ export function exportCleanExcelWorkbook(params: {
       col.outlierCount,
       col.invalidDateCount,
       col.formatIssueCount,
+      col.crossColumnIssueCount,
       col.totalAnomalies,
     ]),
   ];
 
   const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
   wsSummary["!cols"] = [
-    { wch: 38 },
+    { wch: 40 },
     { wch: 20 },
     { wch: 18 },
     { wch: 16 },
@@ -231,6 +397,7 @@ export function exportCleanExcelWorkbook(params: {
     { wch: 12 },
     { wch: 12 },
     { wch: 12 },
+    { wch: 15 },
     { wch: 16 },
   ];
   XLSX.utils.book_append_sheet(workbook, wsSummary, "Resumen_Auditoria");
@@ -285,7 +452,7 @@ export function exportHtmlAuditReport(params: {
         <td class="mono num">${col.duplicateCount}</td>
         <td class="mono num">${col.outlierCount}</td>
         <td class="mono num">${col.invalidDateCount}</td>
-        <td class="mono num">${col.formatIssueCount}</td>
+        <td class="mono num">${col.formatIssueCount + col.crossColumnIssueCount}</td>
       </tr>`
     )
     .join("");
@@ -333,6 +500,11 @@ export function exportHtmlAuditReport(params: {
       label: "Reemplazar nulos y placeholders",
       active: rules.replaceNulls,
       impact: `${cleaningOutput.replacedNullCells} celdas imputadas`,
+    },
+    {
+      label: "Recalcular totales aritméticos",
+      active: rules.recalculateTotals,
+      impact: `${cleaningOutput.recalculatedTotalCells} totales recalculados`,
     },
   ];
 
@@ -498,7 +670,7 @@ export function exportHtmlAuditReport(params: {
             <th class="num">Duplicados</th>
             <th class="num">Outliers</th>
             <th class="num">Fechas Inv.</th>
-            <th class="num">Formato</th>
+            <th class="num">Fmt / Cruzadas</th>
           </tr>
         </thead>
         <tbody>${colRowsHtml}</tbody>

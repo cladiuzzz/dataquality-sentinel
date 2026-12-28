@@ -96,7 +96,10 @@ export function ColumnDiagnosticsTable({ columns }: ColumnDiagnosticsTableProps)
             {filteredColumns.map((col) => {
               const isExpanded = expandedCol === col.name;
               const firstExample = col.sampleIssues[0];
-              const fmtAndDates = col.invalidDateCount + col.formatIssueCount;
+              const fmtAndDates =
+                col.invalidDateCount +
+                col.formatIssueCount +
+                col.crossColumnIssueCount;
 
               return (
                 <Fragment key={col.name}>

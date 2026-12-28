@@ -1,7 +1,16 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Clock, FileSpreadsheet, HardDrive, Sparkles } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  FileSpreadsheet,
+  GitBranch,
+  HardDrive,
+  Layers,
+  Sparkles,
+} from "lucide-react";
 import {
   AnomalyCategory,
   CleaningRules,
@@ -9,18 +18,22 @@ import {
   ParsedDataset,
   applyCleaningRules,
   auditDataset,
+  exportCleanCsv,
   exportCleanExcelWorkbook,
   exportHtmlAuditReport,
   generateSampleDataset,
   parseSpreadsheetFile,
+  selectDatasetSheet,
 } from "@/lib/auditor";
 import { Header } from "./Header";
 import { DropzoneHero } from "./DropzoneHero";
 import { KpiGrid } from "./KpiGrid";
 import { CleaningRulesPanel } from "./CleaningRulesPanel";
+import { BeforeAfterPreview } from "./BeforeAfterPreview";
 import { AuditCharts } from "./AuditCharts";
 import { ColumnDiagnosticsTable } from "./ColumnDiagnosticsTable";
 import { FindingsExplorer } from "./FindingsExplorer";
+import { SqlSchemaModal } from "./SqlSchemaModal";
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -34,6 +47,7 @@ export function SentinelDashboard() {
   const [selectedCategory, setSelectedCategory] = useState<AnomalyCategory | "all">("all");
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isSqlModalOpen, setIsSqlModalOpen] = useState(false);
 
   const baselineAudit = useMemo(() => {
     if (!dataset) return null;
@@ -47,7 +61,8 @@ export function SentinelDashboard() {
       rules.trimAndNormalizeText ||
       rules.standardizeDates ||
       rules.cleanNumericText ||
-      rules.replaceNulls;
+      rules.replaceNulls ||
+      rules.recalculateTotals;
 
     if (!anyRuleActive) {
       return {
@@ -58,6 +73,10 @@ export function SentinelDashboard() {
         standardizedDateCells: 0,
         cleanedNumericCells: 0,
         replacedNullCells: 0,
+        recalculatedTotalCells: 0,
+        rowChanges: [],
+        totalChangedRows: 0,
+        rowChangesTruncated: false,
       };
     }
 
@@ -110,6 +129,13 @@ export function SentinelDashboard() {
     }
   };
 
+  const handleSelectSheet = (sheetName: string) => {
+    if (!dataset || sheetName === dataset.metadata.sheetName) return;
+    setDataset(selectDatasetSheet(dataset, sheetName));
+    setRules(DEFAULT_CLEANING_RULES);
+    setSelectedCategory("all");
+  };
+
   const handleExportExcel = () => {
     if (!dataset || !baselineAudit || !cleaningOutput) return;
     exportCleanExcelWorkbook({
@@ -118,6 +144,15 @@ export function SentinelDashboard() {
       baselineAudit,
       cleaningOutput,
       rules,
+      metadata: dataset.metadata,
+    });
+  };
+
+  const handleExportCsv = () => {
+    if (!dataset || !cleaningOutput) return;
+    exportCleanCsv({
+      headers: dataset.headers,
+      rows: cleaningOutput.cleanedRows,
       metadata: dataset.metadata,
     });
   };
@@ -141,6 +176,7 @@ export function SentinelDashboard() {
           setRules(DEFAULT_CLEANING_RULES);
           setSelectedCategory("all");
           setErrorMessage(null);
+          setIsSqlModalOpen(false);
         }}
         onExportExcel={handleExportExcel}
         onExportHtml={handleExportHtml}
@@ -157,65 +193,101 @@ export function SentinelDashboard() {
           />
         ) : (
           <div className="mx-auto w-full max-w-[1400px] space-y-5 px-4 py-6 sm:px-6">
-            {/* Active File Context Strip */}
-            <div className="flex flex-col justify-between gap-3 rounded-xl border border-[#424754]/60 bg-[#131B2E]/90 px-4 py-3 sm:flex-row sm:items-center">
-              <div className="flex min-w-0 items-center gap-3">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#424754] bg-[#171F33] text-[#4EDEA3]">
-                  <FileSpreadsheet className="h-4 w-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h1 className="font-mono truncate text-sm font-semibold text-white">
-                      {dataset.metadata.fileName}
-                    </h1>
-                    {dataset.metadata.source === "sample" && (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-[#4D8EFF]/40 bg-[#4D8EFF]/15 px-2 py-0.5 text-[10px] font-semibold text-[#93C5FD]">
-                        <Sparkles className="h-2.5 w-2.5" />
-                        Dataset Demo
+            {/* Active File Context Strip + Multi-Sheet Selector */}
+            <div className="rounded-xl border border-[#424754]/60 bg-[#131B2E]/90 px-4 py-3">
+              <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#424754] bg-[#171F33] text-[#4EDEA3]">
+                    <FileSpreadsheet className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h1 className="font-mono truncate text-sm font-semibold text-white">
+                        {dataset.metadata.fileName}
+                      </h1>
+                      {dataset.metadata.source === "sample" && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-[#4D8EFF]/40 bg-[#4D8EFF]/15 px-2 py-0.5 text-[10px] font-semibold text-[#93C5FD]">
+                          <Sparkles className="h-2.5 w-2.5" />
+                          Dataset Demo
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] text-[#94A3B8] tabular-nums">
+                      <span className="inline-flex items-center gap-1">
+                        <HardDrive className="h-3 w-3" />
+                        {formatFileSize(dataset.metadata.fileSizeBytes)}
                       </span>
-                    )}
+                      <span>Hoja activa: {dataset.metadata.sheetName}</span>
+                      <span className="inline-flex items-center gap-1 text-[#4EDEA3]">
+                        <Clock className="h-3 w-3" />
+                        Auditado en {cleaningOutput.cleanedAudit.auditDurationMs} ms
+                      </span>
+                    </div>
                   </div>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] text-[#94A3B8] tabular-nums">
-                    <span className="inline-flex items-center gap-1">
-                      <HardDrive className="h-3 w-3" />
-                      {formatFileSize(dataset.metadata.fileSizeBytes)}
-                    </span>
-                    <span>Hoja: {dataset.metadata.sheetName}</span>
-                    <span className="inline-flex items-center gap-1 text-[#4EDEA3]">
-                      <Clock className="h-3 w-3" />
-                      Auditado en {cleaningOutput.cleanedAudit.auditDurationMs} ms
-                    </span>
-                  </div>
+                </div>
+
+                {/* Score Dimension Pills */}
+                <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] tabular-nums">
+                  <span className="rounded-md border border-[#424754]/70 bg-[#0B1326] px-2 py-1 text-[#CBD5E1]">
+                    Comp:{" "}
+                    <strong className="text-white">
+                      {cleaningOutput.cleanedAudit.scoreBreakdown.completeness}%
+                    </strong>
+                  </span>
+                  <span className="rounded-md border border-[#424754]/70 bg-[#0B1326] px-2 py-1 text-[#CBD5E1]">
+                    Únic:{" "}
+                    <strong className="text-white">
+                      {cleaningOutput.cleanedAudit.scoreBreakdown.uniqueness}%
+                    </strong>
+                  </span>
+                  <span className="rounded-md border border-[#424754]/70 bg-[#0B1326] px-2 py-1 text-[#CBD5E1]">
+                    Fech:{" "}
+                    <strong className="text-white">
+                      {cleaningOutput.cleanedAudit.scoreBreakdown.dateValidity}%
+                    </strong>
+                  </span>
+                  <span className="rounded-md border border-[#424754]/70 bg-[#0B1326] px-2 py-1 text-[#CBD5E1]">
+                    Cruz:{" "}
+                    <strong className="text-white">
+                      {cleaningOutput.cleanedAudit.scoreBreakdown.crossColumnIntegrity}%
+                    </strong>
+                  </span>
                 </div>
               </div>
 
-              {/* Score Dimension Pills */}
-              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] tabular-nums">
-                <span className="rounded-md border border-[#424754]/70 bg-[#0B1326] px-2 py-1 text-[#CBD5E1]">
-                  Comp:{" "}
-                  <strong className="text-white">
-                    {cleaningOutput.cleanedAudit.scoreBreakdown.completeness}%
-                  </strong>
-                </span>
-                <span className="rounded-md border border-[#424754]/70 bg-[#0B1326] px-2 py-1 text-[#CBD5E1]">
-                  Únic:{" "}
-                  <strong className="text-white">
-                    {cleaningOutput.cleanedAudit.scoreBreakdown.uniqueness}%
-                  </strong>
-                </span>
-                <span className="rounded-md border border-[#424754]/70 bg-[#0B1326] px-2 py-1 text-[#CBD5E1]">
-                  Fech:{" "}
-                  <strong className="text-white">
-                    {cleaningOutput.cleanedAudit.scoreBreakdown.dateValidity}%
-                  </strong>
-                </span>
-                <span className="rounded-md border border-[#424754]/70 bg-[#0B1326] px-2 py-1 text-[#CBD5E1]">
-                  Fmt:{" "}
-                  <strong className="text-white">
-                    {cleaningOutput.cleanedAudit.scoreBreakdown.formatConsistency}%
-                  </strong>
-                </span>
-              </div>
+              {/* Multi-Sheet Tabs */}
+              {dataset.availableSheets.length > 1 && (
+                <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#424754]/40 pt-3">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#94A3B8]">
+                    <Layers className="h-3.5 w-3.5 text-[#4D8EFF]" />
+                    Hojas del libro ({dataset.availableSheets.length}):
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {dataset.availableSheets.map((sheetName) => {
+                      const isActive = sheetName === dataset.metadata.sheetName;
+                      const sheetRowCount =
+                        dataset.sheetsByName[sheetName]?.rows.length ?? 0;
+                      return (
+                        <button
+                          key={sheetName}
+                          type="button"
+                          onClick={() => handleSelectSheet(sheetName)}
+                          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] transition ${
+                            isActive
+                              ? "border-[#4D8EFF] bg-[#4D8EFF]/20 font-semibold text-white"
+                              : "border-[#424754]/70 bg-[#0B1326]/70 text-[#94A3B8] hover:border-[#4D8EFF]/60 hover:text-white"
+                          }`}
+                        >
+                          <span>{sheetName}</span>
+                          <span className="rounded bg-[#0B1326]/80 px-1.5 py-0.5 text-[10px] tabular-nums text-[#CBD5E1]">
+                            {sheetRowCount.toLocaleString("es-ES")}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* 4 Primary KPI Cards */}
@@ -225,6 +297,72 @@ export function SentinelDashboard() {
               removedDuplicatesCount={cleaningOutput.removedDuplicatesCount}
             />
 
+            {/* Cross-Column Business Logic Checks Strip */}
+            {cleaningOutput.cleanedAudit.crossColumnChecks.length > 0 && (
+              <section className="rounded-xl border border-[#424754]/70 bg-[#131B2E] p-4">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <GitBranch className="h-4 w-4 text-[#06B6D4]" />
+                    <h2 className="font-display text-sm font-semibold text-white sm:text-base">
+                      Validaciones Cruzadas entre Columnas
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategory("cross_column")}
+                    className="cursor-pointer font-mono text-[11px] text-[#06B6D4] hover:underline"
+                  >
+                    Ver hallazgos cruzados →
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {cleaningOutput.cleanedAudit.crossColumnChecks.map((chk) => {
+                    const isClean = chk.failedRows === 0;
+                    return (
+                      <div
+                        key={chk.id}
+                        className={`flex items-start justify-between gap-3 rounded-lg border p-3 ${
+                          isClean
+                            ? "border-[#4EDEA3]/40 bg-[#4EDEA3]/[0.06]"
+                            : "border-[#F43F5E]/40 bg-[#F43F5E]/[0.07]"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            {isClean ? (
+                              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#4EDEA3]" />
+                            ) : (
+                              <AlertTriangle className="h-4 w-4 shrink-0 text-[#FB7185]" />
+                            )}
+                            <span className="font-mono text-xs font-semibold text-white">
+                              {chk.label}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[11px] text-[#94A3B8]">
+                            {chk.description}
+                          </p>
+                        </div>
+
+                        <div className="shrink-0 text-right font-mono tabular-nums">
+                          <div
+                            className={`text-sm font-bold ${
+                              isClean ? "text-[#4EDEA3]" : "text-[#FB7185]"
+                            }`}
+                          >
+                            {isClean ? "0 errores" : `${chk.failedRows} fallos`}
+                          </div>
+                          <div className="text-[10px] text-[#94A3B8]">
+                            de {chk.evaluatedRows.toLocaleString("es-ES")} eval.
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
             {/* Interactive Auto-Cleaning Rules & Export Controls */}
             <CleaningRulesPanel
               rules={rules}
@@ -232,7 +370,16 @@ export function SentinelDashboard() {
               cleaningOutput={cleaningOutput}
               onChangeRules={setRules}
               onExportExcel={handleExportExcel}
+              onExportCsv={handleExportCsv}
+              onOpenSqlModal={() => setIsSqlModalOpen(true)}
               onExportHtml={handleExportHtml}
+            />
+
+            {/* Live Before vs. After Preview */}
+            <BeforeAfterPreview
+              rowChanges={cleaningOutput.rowChanges}
+              totalChangedRows={cleaningOutput.totalChangedRows}
+              truncated={cleaningOutput.rowChangesTruncated}
             />
 
             {/* Interactive Recharts Visualizations */}
@@ -253,6 +400,15 @@ export function SentinelDashboard() {
               selectedCategory={selectedCategory}
               onSelectCategory={setSelectedCategory}
             />
+
+            {/* SQL CREATE TABLE Modal */}
+            <SqlSchemaModal
+              key={`${dataset.metadata.fileName}-${dataset.metadata.sheetName}`}
+              isOpen={isSqlModalOpen}
+              audit={cleaningOutput.cleanedAudit}
+              metadata={dataset.metadata}
+              onClose={() => setIsSqlModalOpen(false)}
+            />
           </div>
         )}
       </main>
@@ -260,7 +416,7 @@ export function SentinelDashboard() {
       <footer className="mt-10 border-t border-[#424754]/40 bg-[#0B1326]/90 py-5">
         <div className="mx-auto flex w-full max-w-[1400px] flex-col items-center justify-between gap-2 px-4 text-center text-xs text-[#64748B] sm:flex-row sm:px-6 sm:text-left">
           <span className="font-mono">
-            DataQuality Sentinel · Auditoría de datos 100% en cliente (Next.js 15 + SheetJS)
+            DataQuality Sentinel v1.1 · Auditoría de datos 100% en cliente (Next.js 15 + SheetJS)
           </span>
           <span>Cero servidores · Cero almacenamiento externo</span>
         </div>

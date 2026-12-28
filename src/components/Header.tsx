@@ -37,8 +37,8 @@ export function Header({
               <span className="font-display truncate text-base font-semibold tracking-tight text-white sm:text-lg">
                 DataQuality Sentinel
               </span>
-              <span className="hidden rounded border border-[#424754]/70 bg-[#171F33] px-1.5 py-0.5 font-mono text-[10px] font-medium tracking-wider text-[#94A3B8] uppercase sm:inline-block">
-                v1.0
+              <span className="hidden rounded border border-[#4D8EFF]/40 bg-[#171F33] px-1.5 py-0.5 font-mono text-[10px] font-medium tracking-wider text-[#93C5FD] uppercase sm:inline-block">
+                v1.1
               </span>
             </div>
             <p className="hidden truncate text-xs text-[#94A3B8] md:block">

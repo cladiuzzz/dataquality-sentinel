@@ -33,14 +33,16 @@ const CATEGORY_COLORS: Record<AnomalyCategory, string> = {
   invalid_date: "#A855F7",
   outlier: "#4D8EFF",
   format: "#4EDEA3",
+  cross_column: "#06B6D4",
 };
 
 const CATEGORY_SHORT_LABELS: Record<AnomalyCategory, string> = {
   duplicate: "Duplicados",
   null: "Nulos",
-  invalid_date: "Fechas inv.",
+  invalid_date: "Fechas",
   outlier: "Outliers",
   format: "Formato",
+  cross_column: "Cruzadas",
 };
 
 interface CompletenessDatum {
@@ -92,6 +94,7 @@ export function AuditCharts({
       "invalid_date",
       "outlier",
       "format",
+      "cross_column",
     ];
     const total = Math.max(1, audit.totalAnomalies);
     return categories.map((cat) => {
@@ -287,7 +290,7 @@ export function AuditCharts({
               <Bar
                 dataKey="count"
                 radius={[6, 6, 0, 0]}
-                maxBarSize={46}
+                maxBarSize={42}
                 className="cursor-pointer"
                 onClick={(barData) => {
                   const cat = (barData as unknown as { category?: AnomalyCategory })
@@ -314,7 +317,7 @@ export function AuditCharts({
         </div>
 
         {/* Compact Legend Pills */}
-        <div className="mt-4 grid grid-cols-2 gap-2 border-t border-[#424754]/40 pt-3 sm:grid-cols-5">
+        <div className="mt-4 grid grid-cols-2 gap-2 border-t border-[#424754]/40 pt-3 sm:grid-cols-3 xl:grid-cols-6">
           {errorDistData.map((item) => {
             const isSelected = activeCategoryFilter === item.category;
             return (

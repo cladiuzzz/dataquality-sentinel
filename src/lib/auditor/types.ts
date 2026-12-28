@@ -15,11 +15,14 @@ export type AnomalyCategory =
   | "null"
   | "invalid_date"
   | "outlier"
-  | "format";
+  | "format"
+  | "cross_column";
 
 export type SeverityLevel = "critical" | "medium" | "low";
 
 export type HealthStatus = "Óptimo" | "Revisión" | "Crítico";
+
+export type SqlDialect = "postgresql" | "sqlserver" | "mysql";
 
 export interface AnomalyRecord {
   id: string;
@@ -58,11 +61,35 @@ export interface ColumnProfile {
   outlierCount: number;
   invalidDateCount: number;
   formatIssueCount: number;
+  crossColumnIssueCount: number;
   totalAnomalies: number;
+  maxStringLength: number;
+  isIntegerOnly?: boolean;
   numericStats?: NumericStats;
   dominantDateFormat?: string;
   canonicalMap?: Record<string, string>;
   sampleIssues: AnomalyRecord[];
+}
+
+export interface CrossColumnCheckSummary {
+  id: string;
+  type: "date_order" | "arithmetic_total";
+  label: string;
+  description: string;
+  columns: string[];
+  evaluatedRows: number;
+  failedRows: number;
+}
+
+export interface ArithmeticTriad {
+  qtyColumn: string;
+  unitCostColumn: string;
+  totalColumn: string;
+}
+
+export interface DateOrderPair {
+  startColumn: string;
+  endColumn: string;
 }
 
 export interface CleaningRules {
@@ -71,6 +98,7 @@ export interface CleaningRules {
   standardizeDates: boolean;
   cleanNumericText: boolean;
   replaceNulls: boolean;
+  recalculateTotals: boolean;
   nullReplacementText: string;
   nullReplacementNumber: number;
 }
@@ -81,6 +109,7 @@ export const DEFAULT_CLEANING_RULES: CleaningRules = {
   standardizeDates: false,
   cleanNumericText: false,
   replaceNulls: false,
+  recalculateTotals: false,
   nullReplacementText: "Sin especificar",
   nullReplacementNumber: 0,
 };
@@ -94,6 +123,7 @@ export interface AuditResult {
     dateValidity: number;
     numericIntegrity: number;
     formatConsistency: number;
+    crossColumnIntegrity: number;
   };
   totalRows: number;
   totalColumns: number;
@@ -110,11 +140,29 @@ export interface AuditResult {
   cleanRowsPercentage: number;
   exactDuplicateRows: number;
   duplicateIdRows: number;
+  crossColumnChecks: CrossColumnCheckSummary[];
+  detectedArithmeticTriad: ArithmeticTriad | null;
+  detectedDatePairs: DateOrderPair[];
   columns: ColumnProfile[];
   anomalies: AnomalyRecord[];
   anomaliesTruncated: boolean;
   dirtyRowIndices: number[];
   auditDurationMs: number;
+}
+
+export interface CellDiff {
+  column: string;
+  before: string;
+  after: string;
+  rule: string;
+}
+
+export interface RowChangePreview {
+  originalRowIndex: number; // 1-based row index in original dataset
+  status: "modified" | "removed";
+  rowLabel: string;
+  diffs: CellDiff[];
+  removalReason?: string;
 }
 
 export interface CleaningOutput {
@@ -125,6 +173,16 @@ export interface CleaningOutput {
   standardizedDateCells: number;
   cleanedNumericCells: number;
   replacedNullCells: number;
+  recalculatedTotalCells: number;
+  rowChanges: RowChangePreview[];
+  totalChangedRows: number;
+  rowChangesTruncated: boolean;
+}
+
+export interface SheetContent {
+  name: string;
+  headers: string[];
+  rows: DataRow[];
 }
 
 export interface DatasetMetadata {
@@ -139,6 +197,8 @@ export interface ParsedDataset {
   headers: string[];
   rows: DataRow[];
   metadata: DatasetMetadata;
+  availableSheets: string[];
+  sheetsByName: Record<string, SheetContent>;
 }
 
 export const ANOMALY_CATEGORY_LABELS: Record<AnomalyCategory, string> = {
@@ -147,6 +207,7 @@ export const ANOMALY_CATEGORY_LABELS: Record<AnomalyCategory, string> = {
   invalid_date: "Fechas Inválidas / Mixtas",
   outlier: "Outliers Estadísticos",
   format: "Formato y Texto",
+  cross_column: "Reglas Cruzadas",
 };
 
 export const COLUMN_TYPE_LABELS: Record<InferredColumnType, string> = {

@@ -51,6 +51,7 @@ export function FindingsExplorer({
     { key: "invalid_date", label: "Fechas" },
     { key: "outlier", label: "Outliers" },
     { key: "format", label: "Formato" },
+    { key: "cross_column", label: "Cruzadas" },
   ];
 
   return (
@@ -85,7 +86,7 @@ export function FindingsExplorer({
                 }}
                 className={`cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
                   selectedCategory === cat.key
-                    ? "bg-[#4D8EFF] text-[#0B1326] font-semibold"
+                    ? "bg-[#4D8EFF] font-semibold text-[#0B1326]"
                     : "text-[#94A3B8] hover:text-white"
                 }`}
               >
@@ -164,7 +165,6 @@ export function FindingsExplorer({
             </table>
           </div>
 
-          {/* Pagination */}
           <div className="mt-3 flex items-center justify-between gap-2 font-mono text-xs text-[#94A3B8] tabular-nums">
             <span>
               Página {safePage} de {totalPages}
